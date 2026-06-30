@@ -57,19 +57,44 @@ const VoiceInterface = ({ language, onSpeechResult }) => {
     }
   };
 
+  const handleCameraCapture = (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const base64String = reader.result;
+        onSpeechResult("I have attached a photo of the emergency. Please analyze it.", base64String);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
   return (
     <div className="voice-container">
-      <button 
-        className={`mic-btn ${isListening ? 'listening' : ''}`}
-        onClick={toggleListening}
-        aria-label={isListening ? "Listening..." : "Tap to Speak"}
-      >
-        {isListening ? <Mic size={60} /> : <MicOff size={60} />}
-      </button>
+      <div style={{ display: 'flex', gap: '24px', alignItems: 'center' }}>
+        <button 
+          className={`mic-btn ${isListening ? 'listening' : ''}`}
+          onClick={toggleListening}
+          aria-label={isListening ? "Listening..." : "Tap to Speak"}
+        >
+          {isListening ? <Mic size={60} /> : <MicOff size={60} />}
+        </button>
+        
+        <label className="mic-btn" style={{ background: '#333', cursor: 'pointer', display: 'flex' }}>
+          <span style={{ fontSize: '48px' }}>📷</span>
+          <input 
+            type="file" 
+            accept="image/*" 
+            capture="environment"
+            style={{ display: 'none' }}
+            onChange={handleCameraCapture}
+          />
+        </label>
+      </div>
       <div className={`mic-hint ${isListening ? 'listening-hint' : ''}`}>
         {isListening 
           ? (language === 'ta' ? 'கவனிக்கிறேன்...' : 'Listening...') 
-          : (language === 'ta' ? 'பேச அழுத்தவும்' : 'TAP TO SPEAK')}
+          : (language === 'ta' ? 'பேச அல்லது படமெடுக்க' : 'TAP TO SPEAK OR PHOTO')}
       </div>
     </div>
   );

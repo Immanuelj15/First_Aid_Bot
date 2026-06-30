@@ -3,6 +3,7 @@ import { Activity } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import VoiceInterface from './components/VoiceInterface';
 import EmergencyGrid from './components/EmergencyGrid';
+import Metronome from './components/Metronome';
 import { getGroqChat } from './utils/groq';
 
 const GROQ_API_KEY = import.meta.env.VITE_GROQ_API_KEY || "";
@@ -12,6 +13,11 @@ function App() {
   const [currentInstruction, setCurrentInstruction] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [chatSession, setChatSession] = useState(null);
+  const [isCPR, setIsCPR] = useState(false);
+  
+  // State for step-by-step navigation
+  const [steps, setSteps] = useState([]);
+  const [currentStepIndex, setCurrentStepIndex] = useState(0);
 
   useEffect(() => {
     try {
@@ -21,28 +27,43 @@ function App() {
       console.error("Failed to initialize chat:", error);
     }
     
-    // Cleanup TTS on unmount
     return () => window.speechSynthesis.cancel();
   }, []);
 
   const speakText = (text, langCode) => {
-    window.speechSynthesis.cancel(); // Stop any current speech
+    window.speechSynthesis.cancel(); 
     
-    // Strip markdown characters before speaking
     const cleanText = text.replace(/[*#_\[\]]/g, '');
-    
     const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.lang = langCode === 'ta' ? 'ta-IN' : 'en-US';
-    utterance.rate = 0.9; // Slightly slower for clarity
+    utterance.rate = 0.9;
     
-    // Try to find a native voice if possible
     const voices = window.speechSynthesis.getVoices();
     if (langCode === 'ta') {
       const tamilVoice = voices.find(v => v.lang.includes('ta'));
       if (tamilVoice) utterance.voice = tamilVoice;
     }
-
     window.speechSynthesis.speak(utterance);
+  };
+
+  const triggerSOS = () => {
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition((position) => {
+        const { latitude, longitude } = position.coords;
+        const mapsLink = `https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`;
+        const msg = encodeURIComponent(`EMERGENCY! I need help immediately at this location: ${mapsLink}`);
+        // Default to India 108 if Tamil, 911 otherwise, as an SMS fallback
+        const emergencyNumber = language === 'ta' ? '108' : '911';
+        window.location.href = `sms:${emergencyNumber}?body=${msg}`;
+      }, () => {
+        // Fallback if no location
+        const emergencyNumber = language === 'ta' ? '108' : '911';
+        window.location.href = `tel:${emergencyNumber}`;
+      });
+    } else {
+      const emergencyNumber = language === 'ta' ? '108' : '911';
+      window.location.href = `tel:${emergencyNumber}`;
+    }
   };
 
   const processResponse = (rawText) => {
@@ -62,26 +83,65 @@ function App() {
       text = text.replace(/\*\*\[QUICK ACTION\]\*\*(.*?)(?=\n\n|$)/s, '').trim();
     }
     
-    return { urgent, quick, mainText: text };
+    // Split remaining text into steps for GPS-style navigation
+    // Splitting by numbered list items or periods
+    const stepArray = text.split(/(?:\d+\.\s|(?<=[.!?])\s+(?=[A-Z]))/).filter(s => s.trim().length > 0);
+    
+    return { urgent, quick, mainText: text, steps: stepArray };
   };
 
-  const handleInput = async (text) => {
+  const handleInput = async (text, base64Image = null) => {
     if (!chatSession) return;
     
-    setCurrentInstruction(null); // Clear previous
+    // Check if the user is just saying "next" or "done" to advance step
+    const lowerText = text.toLowerCase().trim();
+    if (steps.length > 0 && (lowerText.includes('next') || lowerText.includes('done') || lowerText.includes('okay') || lowerText.includes('அடுத்து') || lowerText.includes('சரி'))) {
+      if (currentStepIndex < steps.length - 1) {
+        const nextIdx = currentStepIndex + 1;
+        setCurrentStepIndex(nextIdx);
+        speakText(steps[nextIdx], language);
+      }
+      return;
+    }
+    
+    // Metronome trigger logic
+    if (lowerText.includes('heart') || lowerText.includes('cpr') || lowerText.includes('இதய') || lowerText.includes('நெஞ்சு')) {
+      setIsCPR(true);
+    } else {
+      setIsCPR(false);
+    }
+    
+    setCurrentInstruction(null);
+    setSteps([]);
+    setCurrentStepIndex(0);
     setIsLoading(true);
 
     try {
-      const botText = await chatSession.sendMessage(text);
+      let botText = "";
+      if (!navigator.onLine) {
+        // Use Offline Static Database
+        const { getOfflineResponse } = await import('./utils/offlineDatabase');
+        botText = getOfflineResponse(text, language);
+      } else {
+        // Use Groq API
+        botText = await chatSession.sendMessage(text, base64Image);
+      }
+      
       const processed = processResponse(botText);
       
       setCurrentInstruction(processed);
+      setSteps(processed.steps);
       
-      // Construct speech string (urgent first, then quick action, then details)
       let speechString = "";
       if (processed.urgent) speechString += "URGENT WARNING: " + processed.urgent + ". ";
       if (processed.quick) speechString += "QUICK ACTION: " + processed.quick + ". ";
-      speechString += processed.mainText;
+      
+      // Speak urgent, quick, and FIRST step
+      if (processed.steps.length > 0) {
+        speechString += "Step 1: " + processed.steps[0] + ". Say NEXT when ready.";
+      } else {
+        speechString += processed.mainText;
+      }
       
       speakText(speechString, language);
       
@@ -89,8 +149,8 @@ function App() {
       console.error("Error:", error);
       setCurrentInstruction({
         mainText: language === 'ta' 
-          ? "மன்னிக்கவும், பிழை ஏற்பட்டுள்ளது. உங்கள் இணைய இணைப்பை சரிபார்க்கவும்."
-          : "Sorry, I encountered an error. Please check your internet connection."
+          ? "மன்னிக்கவும், பிழை ஏற்பட்டுள்ளது."
+          : "Sorry, I encountered an error."
       });
     } finally {
       setIsLoading(false);
@@ -104,7 +164,9 @@ function App() {
 
   return (
     <div className="app-container">
-      <header className="header">
+      <Metronome active={isCPR} />
+      
+      <header className="header" style={{ position: 'relative', zIndex: 10 }}>
         <h1>
           <Activity size={40} />
           FirstAid-AI
@@ -119,9 +181,11 @@ function App() {
           {language === 'en' ? 'ANALYZING EMERGENCY...' : 'பகுப்பாய்வு செய்கிறது...'}
         </div>
       ) : currentInstruction ? (
-        <div className="instruction-view">
+        <div className="instruction-view" style={{ position: 'relative', zIndex: 10 }}>
           <button className="back-btn" onClick={() => {
             setCurrentInstruction(null);
+            setSteps([]);
+            setIsCPR(false);
             window.speechSynthesis.cancel();
           }}>
             ← {language === 'en' ? 'BACK / STOP AUDIO' : 'பின்திரும்பு / ஒலியை நிறுத்து'}
@@ -141,17 +205,50 @@ function App() {
             </div>
           )}
           
-          {currentInstruction.mainText && (
+          {steps.length > 0 ? (
             <div className="instruction-text markdown-content">
-              <ReactMarkdown>{currentInstruction.mainText}</ReactMarkdown>
+              <h3>{language === 'en' ? `Step ${currentStepIndex + 1} of ${steps.length}` : `படி ${currentStepIndex + 1} / ${steps.length}`}</h3>
+              <p><ReactMarkdown>{steps[currentStepIndex]}</ReactMarkdown></p>
+              
+              {currentStepIndex < steps.length - 1 && (
+                <div style={{ marginTop: '20px', color: '#ffcc00' }}>
+                  🎤 {language === 'en' ? 'Say "NEXT" to continue, or tap the mic.' : '"அடுத்து" என்று சொல்லவும்'}
+                  <VoiceInterface language={language} onSpeechResult={handleInput} />
+                </div>
+              )}
             </div>
+          ) : (
+            currentInstruction.mainText && (
+              <div className="instruction-text markdown-content">
+                <ReactMarkdown>{currentInstruction.mainText}</ReactMarkdown>
+              </div>
+            )
           )}
         </div>
       ) : (
-        <>
-          <EmergencyGrid language={language} onSelectEmergency={handleInput} />
-          <VoiceInterface language={language} onSpeechResult={handleInput} />
-        </>
+        <div style={{ 
+          position: 'relative', 
+          zIndex: 10, 
+          display: 'flex', 
+          flexDirection: 'column', 
+          flex: 1, 
+          justifyContent: 'space-between',
+          paddingBottom: '120px', /* Space for SOS button */
+          paddingTop: '32px'
+        }}>
+          <div>
+            <EmergencyGrid language={language} onSelectEmergency={(text) => handleInput(text)} />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', paddingBottom: '20px' }}>
+            <VoiceInterface language={language} onSpeechResult={handleInput} />
+          </div>
+        </div>
+      )}
+      
+      {!currentInstruction && (
+        <button className="sos-btn" onClick={triggerSOS}>
+          🚨 {language === 'ta' ? 'அவசர உதவி அழைப்பு' : 'SOS - CALL AMBULANCE'}
+        </button>
       )}
     </div>
   );

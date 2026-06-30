@@ -39,12 +39,22 @@ export const getGroqChat = (apiKey) => {
   ];
 
   return {
-    sendMessage: async (text) => {
-      chatHistory.push({ role: "user", content: text });
+    sendMessage: async (text, base64Image = null) => {
+      let messageContent = text;
+      
+      if (base64Image) {
+        // Groq vision model expects a specific array format for multimodal
+        messageContent = [
+          { type: "text", text: text },
+          { type: "image_url", image_url: { url: base64Image } }
+        ];
+      }
+      
+      chatHistory.push({ role: "user", content: messageContent });
       
       const response = await groq.chat.completions.create({
         messages: chatHistory,
-        model: "llama-3.1-8b-instant", // Fast model for rapid response
+        model: base64Image ? "llama-3.2-11b-vision-preview" : "llama-3.1-8b-instant",
         temperature: 0.2,
       });
 
